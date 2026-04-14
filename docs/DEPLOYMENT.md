@@ -112,7 +112,16 @@ refresh_token present — future runs will refresh silently.
 - Si **revocas el acceso** en https://myaccount.google.com/permissions.
 - Si **cambias los scopes** en `.env` (`GMAIL_OAUTH_SCOPE`).
 - Si se pierde/corrompe `credentials/token.json`.
-- Si Google invalida el refresh_token por inactividad prolongada (raro, >6 meses sin usar).
+- Si la app está en **modo "Testing"** en Google Cloud Console: Google
+  invalida los `refresh_token` a los 7 días (publicar a "Production" o
+  reautorizar semanalmente).
+- Si Google invalida el refresh_token por inactividad prolongada
+  (>6 meses sin usar) o por superarse el límite de 50 tokens activos por
+  (cuenta, client_id).
+
+La tabla completa de disparadores, el detalle del refresco automático en
+runtime y un snippet para verificar el estado del token están en
+[`OAUTH.md`](OAUTH.md).
 
 ### 4.4 Troubleshooting del bootstrap
 

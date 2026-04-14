@@ -45,11 +45,22 @@ cp .env.example .env
 Las credenciales son tipo **Aplicación Web** (no Desktop). Coloca el JSON
 descargado de Google Cloud Console en `credentials/client_secret.json`.
 
-El fichero `credentials/token.json` (refresh_token + access_token persistentes)
-se genera la primera vez que se completa el flujo OAuth — se implementa en el
-PR 2 de esta feature.
+El fichero `credentials/token.json` (refresh_token + access_token
+persistentes) se genera la primera vez que se ejecuta el bootstrap OAuth:
 
-Ambos ficheros están en `.gitignore` y no deben subirse al repositorio.
+```bash
+.venv/bin/python scripts/bootstrap_oauth.py
+```
+
+Ese script se lanza **una sola vez** por instalación. En operación normal
+mcp-gmail renueva los `access_token` de forma transparente con el
+`refresh_token` guardado. Casos en los que hay que volver a ejecutar el
+bootstrap (revocación, cambio de scopes, pérdida del token, etc.) y la
+verificación rápida del estado del token están documentados en
+[`docs/OAUTH.md`](docs/OAUTH.md).
+
+Tanto `client_secret.json` como `token.json` están en `.gitignore` y no
+deben subirse al repositorio.
 
 ## Ejecución
 
@@ -60,11 +71,3 @@ glpi-mcp-gmail
 ```
 
 Por defecto escucha en `0.0.0.0:8082` con transporte `streamable-http`.
-
-## Estado del desarrollo
-
-Este proyecto está en construcción por PRs sobre la rama `send_email`:
-
-- ✅ **PR 1** — Bootstrap FastMCP + hexagonal
-- ⏳ PR 2 — OAuth flow + persistencia refresh_token
-- ⏳ PR 3 — Implementación real de `fetch_latest_unread` y `mark_as_read` + tests
