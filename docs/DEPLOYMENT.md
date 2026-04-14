@@ -1,334 +1,281 @@
-# Despliegue de `mcp-gmail`
+# Deployment Guide: GLPI MCP Gmail
 
-Guía para arrancar, verificar y detener el servidor MCP que expone las tools
-`fetch_latest_unread` y `mark_as_read`.
+Complete guide for deploying mcp-gmail in development and production environments (both local and Docker).
 
-Puerto por defecto: **8082** · Transporte: **streamable-http** · Endpoint MCP: **`http://localhost:8082/mcp`**
-
----
-
-## 1. Requisitos
-
-- Python ≥ 3.10
-- Linux / macOS (probado en Linux 6.17)
-- El puerto 8082 libre
+> [!NOTE]
+> All commands in this guide should be run from the mcp-gmail project root directory.
 
 ---
 
-## 2. Primera instalación
+## Table of Contents
+
+1. [Essential Files for Deployment](#essential-files-for-deployment)
+2. [Prerequisites](#prerequisites)
+3. [Environment Variables Reference](#environment-variables-reference)
+4. [Local Deployment (Development)](#local-deployment-development)
+5. [Docker Deployment (Recommended)](#docker-deployment-recommended)
+6. [Permissions and Security](#permissions-and-security)
+7. [Troubleshooting](#troubleshooting)
+
+---
+
+## Essential Files for Deployment
+
+When deploying mcp-gmail to another machine, copy only these essential files:
+
+### Required Files
+- **`src/`** — Source code of the server
+- **`pyproject.toml`** — Dependencies and project metadata
+- **`uv.lock`** — Lock file ensuring exact package versions
+- **`.env.example`** — Template for environment configuration
+- **`.env.docker.example`** — Template for Docker-specific configuration
+- **`Dockerfile`** — Container image definition
+- **`docker-compose.yml`** — Multi-service orchestration (if using Docker)
+- **`.dockerignore`** — Files to exclude from Docker build
+- **`README.md`** — Project overview
+- **`docs/`** — Documentation (this file, OAUTH.md, etc.)
+- **`scripts/bootstrap_oauth.py`** — OAuth initialization script (one-time)
+
+### Files to Exclude
+- **`.venv/`** — Regenerate in the target environment
+- **`.git/`** — Not needed for execution (unless you want to track changes)
+- **`__pycache__/`, `*.pyc`** — Temporary Python files
+- **`credentials/`** — OAuth files (create fresh on target or mount from secure location)
+- **`.env`** — Real credentials (create locally on target)
+
+---
+
+## Prerequisites
+
+### System Requirements
+
+| Component | Version | Purpose |
+|---|---|---|
+| **Python** | 3.10+ | Only if running locally (not needed for Docker) |
+| **Docker & Docker Compose** | Latest | Required for containerized deployment |
+| **uv** | Latest | Optional but recommended for faster local development |
+| **Gmail Account** | Any | Account to monitor for contract emails |
+| **Google Cloud Project** | Active | OAuth 2.0 credentials (Web Application type) |
+
+### Google Cloud Setup
+
+Before deploying, prepare OAuth credentials:
+
+1. **Create a Google Cloud Project** (if you don't have one)
+   - Go to [Google Cloud Console](https://console.cloud.google.com/)
+   - Create a new project
+
+2. **Enable Gmail API**
+   - In the project, enable the "Gmail API"
+
+3. **Create OAuth 2.0 Credentials (Web Application)**
+   - Go to `Credentials` > `Create Credentials` > `OAuth 2.0 Client ID`
+   - Choose **"Web application"** as the application type
+   - Add authorized redirect URIs:
+     - `http://localhost:8000/oauth/gmail/callback` (for local development)
+     - `http://your-domain.com/oauth/gmail/callback` (if using mcp-client as the redirect handler)
+   - Download the JSON and save as `credentials/client_secret.json`
+
+4. **Run OAuth Bootstrap** (one-time, before first deployment)
+   ```bash
+   .venv/bin/python scripts/bootstrap_oauth.py
+   ```
+   This generates `credentials/token.json` (the refresh token).
+
+> [!IMPORTANT]
+> The `client_secret.json` and `token.json` files must **never** be committed to version control. They are in `.gitignore`.
+
+---
+
+## Environment Variables Reference
+
+### Variable Definitions Table
+
+| Variable | Type | Range/Values | Default | Required | Description |
+|---|---|---|---|---|---|
+| **Gmail Account** |||||
+| `GMAIL_ACCOUNT` | string | Valid email | – | ✅ | Gmail address to monitor |
+| **OAuth Credentials** |||||
+| `GMAIL_CLIENT_SECRET_PATH` | path | Absolute or relative | `./credentials/client_secret.json` | – | Path to Google OAuth client_secret.json |
+| `GMAIL_TOKEN_PATH` | path | Absolute or relative | `./credentials/token.json` | – | Path to persist refresh_token + access_token |
+| `GMAIL_OAUTH_REDIRECT_URI` | string | Valid HTTP(S) URL | `http://localhost:8000/oauth/gmail/callback` | – | Must match Google Cloud Console |
+| `GMAIL_OAUTH_SCOPE` | string | `gmail.modify` (recommended) | `https://www.googleapis.com/auth/gmail.modify` | – | OAuth scope (use `gmail.modify` for minimum permissions) |
+| **Attachments** |||||
+| `ATTACHMENT_DEST_FOLDER` | path | Absolute path | `/home/gokushan/Documentos/batch` | ✅ | Where to save downloaded attachments |
+| `ALLOWED_EXTENSIONS` | string | Comma-separated | `pdf,doc,docx,txt` | – | Filter: only download these extensions |
+| **Logging** |||||
+| `LOG_LEVEL` | string | DEBUG \| INFO \| WARNING \| ERROR | `INFO` | – | Verbosity of server logs |
+| **MCP Transport** |||||
+| `MCP_TRANSPORT` | string | `streamable-http` \| `sse` \| `stdio` | `streamable-http` | – | Transport protocol for MCP clients |
+| `MCP_HOST` | string | `0.0.0.0` (any) or specific IP | `0.0.0.0` | – | Host to bind the server to |
+| `MCP_PORT` | int | 1024–65535 | `8082` | – | Port to listen on |
+| **Docker (Host Paths)** |||||
+| `DOCKER_HOST_PATH_BATCH` | path | Absolute path | `/home/gokushan/Documentos/batch` | ✅ (Docker only) | Host path for attachments volume |
+| `DOCKER_HOST_PATH_CREDENTIALS` | path | Absolute path | `/home/gokushan/Documentos/credenciales` | ✅ (Docker only) | Host path for credentials volume |
+| `USER_ID` | int | 1–65535 | `1000` | – | Docker: UID for the `mcpuser` container user |
+| `GROUP_ID` | int | 1–65535 | `1000` | – | Docker: GID for the `mcpuser` container group |
+| `APP_VERSION` | string | Semantic version | `latest` | – | Docker image tag (for version tracking) |
+
+---
+
+## Local Deployment (Development)
+
+### Step 1: Setup Python Environment
 
 ```bash
-cd /home/gokushan/mcp-project/mcp-gmail
-
-# Entorno virtual aislado
 python3 -m venv .venv
-
-# Instalación en modo editable con extras de desarrollo
-.venv/bin/pip install -e ".[dev]"
+source .venv/bin/activate
+pip install -e ".[dev]"
 ```
 
----
-
-## 3. Configuración del `.env`
+### Step 2: Configure Environment
 
 ```bash
 cp .env.example .env
+nano .env  # Edit with your Gmail account, paths, etc.
 ```
 
-Variables mínimas que deben estar presentes en `.env`:
-
-| Variable | Valor recomendado | Descripción |
-|---|---|---|
-| `GMAIL_ACCOUNT` | `administracioncontratoscsa@gmail.com` | Cuenta Gmail monitorizada |
-| `GMAIL_CLIENT_SECRET_PATH` | `./credentials/client_secret.json` | OAuth client secret (Aplicación Web) |
-| `GMAIL_TOKEN_PATH` | `./credentials/token.json` | Refresh token persistente (se crea en PR 2) |
-| `GMAIL_OAUTH_REDIRECT_URI` | `http://localhost:8000/oauth/gmail/callback` | Debe coincidir con Google Cloud Console |
-| `ATTACHMENT_DEST_FOLDER` | `/home/gokushan/Documentos/batch` | Donde se escriben los adjuntos descargados |
-| `ALLOWED_EXTENSIONS` | `pdf,doc,docx,txt` | Extensiones a procesar |
-| `MCP_HOST` | `0.0.0.0` | Interfaz de red (0.0.0.0 = todas) |
-| `MCP_PORT` | `8082` | Puerto del servidor MCP |
-
-> **Importante:** `credentials/client_secret.json` lo descargas de
-> [Google Cloud Console](https://console.cloud.google.com/apis/credentials) con
-> tipo **Aplicación Web** y lo colocas manualmente en `credentials/`. Este
-> fichero está en `.gitignore` y nunca debe subirse al repositorio.
-
----
-
-## 4. Autorización OAuth (one-time)
-
-Antes del primer arranque en una máquina nueva hay que autorizar la
-aplicación contra Gmail para obtener el `refresh_token`. Esto se hace **una
-sola vez**: el refresh_token queda en `credentials/token.json` y el
-servidor lo reutiliza/refresca solo a partir de ese momento.
-
-### 4.1 Requisitos previos
-
-- `credentials/client_secret.json` descargado (Aplicación Web, no Desktop).
-- `GMAIL_OAUTH_REDIRECT_URI` del `.env` coincide **exactamente** con uno de
-  los URIs autorizados en Google Cloud Console.
-- El puerto del redirect URI (por defecto **8000**) está **libre** durante
-  la autorización. Si `mcp-client` está corriendo ahí, **párralo** durante
-  los ~30 segundos que dura el flujo.
-- Un navegador disponible en la máquina.
-
-### 4.2 Ejecutar el bootstrap
+### Step 3: Bootstrap OAuth (One-Time)
 
 ```bash
-cd /home/gokushan/mcp-project/mcp-gmail
 .venv/bin/python scripts/bootstrap_oauth.py
 ```
 
-Flujo esperado:
-
-1. El script lanza un servidor HTTP temporal en `localhost:8000`.
-2. Abre el navegador en la pantalla de consentimiento de Google.
-3. Inicias sesión con **`administracioncontratoscsa@gmail.com`** y autorizas el scope `gmail.modify`.
-4. Google redirige al servidor temporal, éste captura el `code`, lo
-   intercambia por tokens y escribe `credentials/token.json` con permisos `0600`.
-5. El servidor temporal se cierra y el script termina.
-
-Salida esperada (resumida):
-
-```
-=== mcp-gmail OAuth bootstrap ===
-
-  client_secret: credentials/client_secret.json
-  token (out):   credentials/token.json
-  redirect_uri:  http://localhost:8000/oauth/gmail/callback
-  scope:         https://www.googleapis.com/auth/gmail.modify
-
-Starting local callback server on port 8000 (path: /oauth/gmail/callback)...
-Please visit this URL to authorize: https://accounts.google.com/o/oauth2/...
-Authorization complete. You can close this tab.
-
-=== Success ===
-Token saved to: credentials/token.json
-refresh_token present — future runs will refresh silently.
-```
-
-### 4.3 Cuándo tengo que re-ejecutar el bootstrap
-
-- Si **revocas el acceso** en https://myaccount.google.com/permissions.
-- Si **cambias los scopes** en `.env` (`GMAIL_OAUTH_SCOPE`).
-- Si se pierde/corrompe `credentials/token.json`.
-- Si la app está en **modo "Testing"** en Google Cloud Console: Google
-  invalida los `refresh_token` a los 7 días (publicar a "Production" o
-  reautorizar semanalmente).
-- Si Google invalida el refresh_token por inactividad prolongada
-  (>6 meses sin usar) o por superarse el límite de 50 tokens activos por
-  (cuenta, client_id).
-
-La tabla completa de disparadores, el detalle del refresco automático en
-runtime y un snippet para verificar el estado del token están en
-[`OAUTH.md`](OAUTH.md).
-
-### 4.4 Troubleshooting del bootstrap
-
-| Síntoma | Causa | Solución |
-|---|---|---|
-| `Address already in use` al arrancar el callback | Puerto 8000 ocupado (típicamente mcp-client) | Parar el servicio que usa :8000 mientras dura el bootstrap |
-| `Error: redirect_uri_mismatch` en el navegador | La URL en `.env` no está registrada en Google Cloud | Añadir exactamente `http://localhost:8000/oauth/gmail/callback` en "Authorized redirect URIs" |
-| `WARNING: no refresh_token returned` | El cliente ya había sido autorizado antes sin `access_type=offline` forzado | Revocar acceso en https://myaccount.google.com/permissions y re-ejecutar |
-| `invalid_client` | `client_secret.json` no corresponde al proyecto correcto o es de tipo Desktop | Re-descargar credenciales tipo "Aplicación Web" |
-
----
-
-## 5. Arranque
-
-### 5.1 Modo foreground (desarrollo)
+### Step 4: Run the Server
 
 ```bash
-cd /home/gokushan/mcp-project/mcp-gmail
 .venv/bin/python -m glpi_mcp_gmail.server
+# Expected: [INFO] Starting mcp-gmail on 0.0.0.0:8082...
 ```
 
-Salida esperada:
-
-```
-╭──────────────────────────────────────────────────────────────────────────────╮
-│                                FastMCP 3.2.3                                 │
-│                  🖥  Server:      GLPI MCP Gmail, 3.2.3                       │
-╰──────────────────────────────────────────────────────────────────────────────╯
-
-INFO  Starting MCP server 'GLPI MCP Gmail' with transport 'streamable-http'
-      on http://0.0.0.0:8082/mcp
-INFO  Uvicorn running on http://0.0.0.0:8082 (Press CTRL+C to quit)
-```
-
-Paro con `Ctrl+C`.
-
-Si todavía no has ejecutado `scripts/bootstrap_oauth.py`, verás además una
-línea `WARNING  Gmail OAuth not initialized: Token file not found at ...`.
-El servidor arranca igualmente y publica las tools, pero cualquier llamada
-real fallará con un `RuntimeError` explicando que hay que correr el bootstrap.
-
-### 5.2 Modo background (para dejarlo corriendo)
+### Step 5: Run Tests
 
 ```bash
-cd /home/gokushan/mcp-project/mcp-gmail
-nohup .venv/bin/python -m glpi_mcp_gmail.server \
-      > /tmp/mcp-gmail.log 2>&1 &
-echo $! > /tmp/mcp-gmail.pid
+.venv/bin/pytest tests/ -v
+.venv/bin/pytest tests/ --cov=src --cov-report=html
 ```
 
-- Logs: `tail -f /tmp/mcp-gmail.log`
-- Parar: `kill $(cat /tmp/mcp-gmail.pid)`
-
-### 5.3 Entry point instalado
-
-`pip install -e .` registra el comando `glpi-mcp-gmail`:
+### Code Quality
 
 ```bash
-.venv/bin/glpi-mcp-gmail
-```
-
-### 5.4 Cambiar puerto puntualmente
-
-Override por variable de entorno (tiene prioridad sobre `.env`):
-
-```bash
-MCP_PORT=9090 .venv/bin/python -m glpi_mcp_gmail.server
+.venv/bin/black src/ tests/
+.venv/bin/ruff check src/ tests/
+.venv/bin/mypy src/
 ```
 
 ---
 
-## 6. Verificación post-despliegue
+## Docker Deployment (Recommended)
 
-### 6.1 Puerto escuchando
+### Step 1: Prepare Environment
 
 ```bash
-ss -tlnp | grep 8082
+cp .env.docker.example .env
+# Edit .env with your paths and user IDs
 ```
 
-Debes ver una línea con `LISTEN 0 2048 0.0.0.0:8082 ... users:(("python",pid=...,fd=6))`.
-
-### 6.2 El endpoint MCP responde
-
-> ⚠️ **`http://localhost:8082/mcp` NO muestra una página web.** Es un endpoint
-> JSON-RPC sobre HTTP que solo responde a POST con cabeceras concretas. Abrirlo
-> en el navegador devuelve `405 Method Not Allowed` o similar — es lo esperado.
-
-**Test rápido de handshake + lista de tools:**
+### Step 2: Create Required Directories
 
 ```bash
-# 1) initialize (captura la session-id devuelta en la cabecera)
-SESSION=$(curl -s -D - -o /dev/null \
-  -X POST http://localhost:8082/mcp \
-  -H "Content-Type: application/json" \
-  -H "Accept: application/json, text/event-stream" \
-  -d '{"jsonrpc":"2.0","id":1,"method":"initialize",
-       "params":{"protocolVersion":"2024-11-05","capabilities":{},
-                 "clientInfo":{"name":"curl","version":"1"}}}' \
-  | grep -i '^mcp-session-id:' | awk '{print $2}' | tr -d '\r')
-echo "session=$SESSION"
+mkdir -p /home/gokushan/Documentos/batch /home/gokushan/Documentos/credenciales
+chmod 755 /home/gokushan/Documentos/batch /home/gokushan/Documentos/credenciales
 
-# 2) notifications/initialized (cierra el handshake)
-curl -s -X POST http://localhost:8082/mcp \
-  -H "Content-Type: application/json" \
-  -H "Accept: application/json, text/event-stream" \
-  -H "mcp-session-id: $SESSION" \
-  -d '{"jsonrpc":"2.0","method":"notifications/initialized"}'
-
-# 3) tools/list — debe devolver fetch_latest_unread y mark_as_read
-curl -s -X POST http://localhost:8082/mcp \
-  -H "Content-Type: application/json" \
-  -H "Accept: application/json, text/event-stream" \
-  -H "mcp-session-id: $SESSION" \
-  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
+# Copy credentials from local bootstrap
+cp ./credentials/token.json /home/gokushan/Documentos/credenciales/
 ```
 
-### 6.3 MCP Inspector (interfaz gráfica, recomendado para inspeccionar)
+### Step 3: Build and Run
 
 ```bash
-npx @modelcontextprotocol/inspector
+docker-compose build
+docker-compose up -d
+
+# Verify
+docker-compose logs -f mcp-gmail
 ```
 
-En el Inspector configura:
-
-- **Transport Type:** Streamable HTTP
-- **URL:** `http://localhost:8082/mcp`
-
-Verás las dos tools listadas. Al invocarlas, mientras estén en estado PR 1 (sin
-lógica), devolverán `NotImplementedError` — es el comportamiento esperado hasta
-completar los PRs 2 (OAuth) y 3 (implementación).
-
-### 6.4 Smoke test Python local
-
-Sin pasar por la red, verifica que las tools están registradas:
+### Useful Commands
 
 ```bash
-.venv/bin/python -c "
-import asyncio
-from glpi_mcp_gmail import server
-async def go():
-    for t in await server.mcp.list_tools():
-        print(' -', t.name)
-asyncio.run(go())
-"
+docker-compose ps              # View running containers
+docker-compose logs -f         # View live logs
+docker exec mcp-gmail bash    # Access container shell
+docker-compose down           # Stop containers
 ```
 
 ---
 
-## 7. Estado actual (PR 2 completado)
+## Permissions and Security
 
-| Capacidad | Estado |
-|---|---|
-| Servidor arranca en :8082 | ✅ Funciona |
-| Tools visibles vía MCP | ✅ Funciona |
-| Flujo OAuth Gmail + bootstrap | ✅ Funciona (sección 4) |
-| Refresh automático de access_token | ✅ Funciona |
-| Invocar `fetch_latest_unread` | ❌ Lanza `NotImplementedError` (PR 3) |
-| Invocar `mark_as_read` | ❌ Lanza `NotImplementedError` (PR 3) |
-
----
-
-## 7. Integración como servicio systemd (opcional, producción)
-
-Crear `/etc/systemd/system/mcp-gmail.service`:
-
-```ini
-[Unit]
-Description=MCP Gmail Server (GLPI pipeline)
-After=network.target
-
-[Service]
-Type=simple
-User=gokushan
-WorkingDirectory=/home/gokushan/mcp-project/mcp-gmail
-EnvironmentFile=/home/gokushan/mcp-project/mcp-gmail/.env
-ExecStart=/home/gokushan/mcp-project/mcp-gmail/.venv/bin/python -m glpi_mcp_gmail.server
-Restart=on-failure
-RestartSec=5
-
-[Install]
-WantedBy=multi-user.target
-```
+### File Permissions
 
 ```bash
-sudo systemctl daemon-reload
-sudo systemctl enable --now mcp-gmail
-sudo systemctl status mcp-gmail
-journalctl -u mcp-gmail -f
+chmod 600 .env
+chmod 600 credentials/client_secret.json credentials/token.json
+chmod 755 /path/to/attachment/folder
+```
+
+### Docker User IDs
+
+```bash
+# Match your host IDs
+USER_ID=$(id -u)
+GROUP_ID=$(id -g)
+# Update .env before building
+```
+
+### OAuth Token Security
+
+- Tokens stored in `token.json` contain refresh tokens
+- Never commit to version control (in `.gitignore`)
+- If compromised, revoke at [myaccount.google.com/permissions](https://myaccount.google.com/permissions)
+- Use minimal scope: `gmail.modify` only
+
+---
+
+## Troubleshooting
+
+### "Token file not found"
+```bash
+# Local: Re-run bootstrap
+.venv/bin/python scripts/bootstrap_oauth.py
+
+# Docker: Ensure token.json in mounted credentials directory
+ls /home/gokushan/Documentos/credenciales/token.json
+```
+
+### "Permission denied" writing to batch folder
+```bash
+# Check and fix ownership
+ls -la /home/gokushan/Documentos/batch
+chmod 755 /home/gokushan/Documentos/batch
+
+# For Docker: Ensure USER_ID/GROUP_ID match your host
+id -u  # Get USER_ID
+id -g  # Get GROUP_ID
+# Update .env and rebuild
+```
+
+### "invalid_grant" in logs
+```bash
+# Token revoked or expired - re-authorize
+rm credentials/token.json
+.venv/bin/python scripts/bootstrap_oauth.py
+```
+
+### Port 8082 already in use
+```bash
+# Change port in .env
+MCP_PORT=8083
+
+# Or find and stop the process
+lsof -i :8082
 ```
 
 ---
 
-## 8. Troubleshooting
+## Related Documentation
 
-| Síntoma | Causa probable | Solución |
-|---|---|---|
-| `Address already in use` | Otro proceso ocupa 8082 | `lsof -i :8082` y terminar, o cambiar `MCP_PORT` |
-| `ModuleNotFoundError: glpi_mcp_gmail` | venv no activo o `pip install -e .` no ejecutado | Reinstalar en el venv correcto |
-| `ValidationError: GMAIL_ACCOUNT field required` | Falta `.env` o variable | Copiar `.env.example` y rellenar |
-| Inspector dice "connection refused" | Servidor no levantado o puerto bloqueado | `ss -tlnp \| grep 8082` |
-| Tool devuelve `NotImplementedError` | Estado normal en PR 1 | Esperar PR 3 |
-
----
-
-## 9. Referencias
-
-- [FastMCP — framework del servidor](https://gofastmcp.com)
-- [Especificación MCP](https://modelcontextprotocol.io)
-- [Google Gmail API](https://developers.google.com/gmail/api)
-- Código fuente: `src/glpi_mcp_gmail/server.py` (composition root)
+- [README.md](../README.md) — Quick start and features
+- [OAUTH.md](OAUTH.md) — Detailed OAuth flow
+- [DOCKER.md](../DOCKER.md) — Docker setup guide

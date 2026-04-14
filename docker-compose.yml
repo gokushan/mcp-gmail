@@ -1,0 +1,20 @@
+services:
+  mcp-gmail:
+    container_name: mcp-gmail
+    image: mcp-gmail:${APP_VERSION:-latest}
+    build:
+      context: .
+      args:
+        - USER_ID=${USER_ID:-1000}
+        - GROUP_ID=${GROUP_ID:-1000}
+    ports:
+      - "8082:8082"
+    env_file:
+      - .env
+    environment:
+      - ATTACHMENT_DEST_FOLDER=/app/data/batch
+      - GMAIL_CREDENTIALS_PATH=/app/credentials
+    volumes:
+      - ${DOCKER_HOST_PATH_BATCH}:/app/data/batch
+      - ${DOCKER_HOST_PATH_CREDENTIALS}:/app/credentials
+    restart: unless-stopped
